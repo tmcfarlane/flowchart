@@ -15,6 +15,7 @@ const azureSchema = z.object({
 export type AzureDeployment = z.infer<typeof azureSchema>
 export type AiRoute =
   | { kind: 'disabled' }
+  | { kind: 'openai-compatible'; endpoint: string; model: string; apiKey?: string }
   | { kind: 'direct'; azure: AzureDeployment }
   | { kind: 'gateway'; azure: AzureDeployment; accountId: string; gatewayId: string; token: string }
 
@@ -55,6 +56,25 @@ export function aiEnabled(env: AiEnv): boolean {
   return env.AI_ENABLED !== 'false' && env.AI_ENABLED !== '0'
 }
 
+function compatibleRoute({ AI_MODEL, AI_API_KEY, AI_BASE_URL }: AiEnv): AiRoute {
+  const model = AI_MODEL?.trim()
+  const apiKey = AI_API_KEY?.trim()
+  let url: URL
+  try {
+    url = new URL(AI_BASE_URL || '')
+  } catch {
+    throw new AiConfigurationError('Invalid AI_BASE_URL')
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  if (url.username || url.password || url.search || url.hash ||
+      (url.protocol !== 'https:' && !(local && url.protocol === 'http:'))) {
+    throw new AiConfigurationError('Invalid AI_BASE_URL')
+  }
+  if (!model || (!local && !apiKey)) throw new AiConfigurationError('Chat provider configuration is incomplete')
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/chat/completions'
+  return { kind: 'openai-compatible', endpoint: url.href, model, apiKey }
+}
+
 export function readAiConfig(env: AiEnv): AiConfig {
   const mode = env.AI_ROUTING_MODE?.trim() || 'disabled'
   if (!['disabled', 'direct', 'gateway'].includes(mode)) throw new AiConfigurationError('Invalid AI_ROUTING_MODE')
@@ -63,7 +83,12 @@ export function readAiConfig(env: AiEnv): AiConfig {
     throw new AiConfigurationError('Gateway routing is required')
   }
   let route: AiRoute = { kind: 'disabled' }
-  if (mode !== 'disabled') {
+  const provider = env.AI_PROVIDER?.trim() || 'azure'
+  if (mode !== 'disabled' && provider === 'openai-compatible') {
+    if (mode !== 'direct') throw new AiConfigurationError('Compatible providers require direct routing')
+    route = compatibleRoute(env)
+  } else if (mode !== 'disabled') {
+    if (provider !== 'azure') throw new AiConfigurationError('Invalid AI_PROVIDER')
     const parsed = azureSchema.safeParse({
       resource: env.AZURE_RESOURCE_NAME,
       deployment: env.AZURE_DEPLOYMENT_NAME,
@@ -87,14 +112,14 @@ export function readAiConfig(env: AiEnv): AiConfig {
   const store = env.AI_ADMISSION_STORE || (env.NODE_ENV === 'production' || env.VERCEL ? 'redis' : 'memory')
   if (store !== 'redis' && store !== 'memory') throw new AiConfigurationError('Invalid AI_ADMISSION_STORE')
   if (env.VERCEL && store === 'memory') throw new AiConfigurationError('Vercel requires shared Redis admission')
-  const reasoningEffort = z.enum(['minimal', 'low', 'medium', 'high']).optional().safeParse(env.AZURE_REASONING_EFFORT || undefined)
+  const reasoningEffort = z.enum(['minimal', 'low', 'medium', 'high']).optional().safeParse(route.kind === 'openai-compatible' ? undefined : env.AZURE_REASONING_EFFORT || undefined)
   if (!reasoningEffort.success) throw new AiConfigurationError('Invalid AZURE_REASONING_EFFORT')
   return {
     route,
     environment,
     maxBodyBytes: integerSetting(env, 'AI_MAX_BODY_BYTES', 128 * 1024, 1024, 256 * 1024),
     maxInputBytes: integerSetting(env, 'AI_MAX_INPUT_BYTES', 160 * 1024, 2048, 256 * 1024),
-    maxOutputTokens: integerSetting(env, 'AZURE_MAX_COMPLETION_TOKENS', 4000, 256, 16000),
+    maxOutputTokens: integerSetting(env, route.kind === 'openai-compatible' ? 'AI_MAX_OUTPUT_TOKENS' : 'AZURE_MAX_COMPLETION_TOKENS', 4000, 256, 16000),
     maxResponseBytes: integerSetting(env, 'AI_MAX_RESPONSE_BYTES', 256 * 1024, 1024, 1024 * 1024),
     timeoutMs: integerSetting(env, 'AI_TIMEOUT_MS', 45000, 1000, 50000),
     reasoningEffort: reasoningEffort.data,
@@ -110,6 +135,7 @@ export function readAiConfig(env: AiEnv): AiConfig {
 }
 
 export function providerEndpoint(route: Exclude<AiRoute, { kind: 'disabled' }>): string {
+  if (route.kind === 'openai-compatible') return route.endpoint
   const { resource, deployment, apiVersion } = route.azure
   const path = route.kind === 'gateway'
     ? `https://gateway.ai.cloudflare.com/v1/${route.accountId}/${route.gatewayId}/azure-openai/${resource}/${deployment}/chat/completions`

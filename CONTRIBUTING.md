@@ -24,13 +24,13 @@ Use `npm test` for watch mode. Use `npm run typecheck:api` to check the API sepa
 
 ## Configure optional AI
 
-AI generation, refinement, and selected-object edits use the existing `/api/chat` handler and an operator-owned Azure deployment.
+AI generation, refinement, and selected-object edits use the existing `/api/chat` handler and an operator-owned Azure deployment by default. For another server, see [self-hosted Chat Completions](api/README.md#self-hosted-chat-completions).
 
 ```sh
 cp .env.example .env
 ```
 
-Set `AI_ROUTING_MODE=direct` or `AI_ROUTING_MODE=gateway` deliberately. Both modes require `AZURE_RESOURCE_NAME`, `AZURE_DEPLOYMENT_NAME`, `AZURE_API_KEY`, `AI_INPUT_PRICE_PER_MILLION`, and `AI_OUTPUT_PRICE_PER_MILLION`. Verify the prices for your deployment. Gateway mode also requires `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_GATEWAY_ID`, and `CLOUDFLARE_AI_GATEWAY_TOKEN`.
+Set `AI_ROUTING_MODE=direct` or `AI_ROUTING_MODE=gateway` deliberately. With Azure, both modes require `AZURE_RESOURCE_NAME`, `AZURE_DEPLOYMENT_NAME`, `AZURE_API_KEY`, `AI_INPUT_PRICE_PER_MILLION`, and `AI_OUTPUT_PRICE_PER_MILLION`. Verify the prices for your deployment. Gateway mode also requires `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_GATEWAY_ID`, and `CLOUDFLARE_AI_GATEWAY_TOKEN`.
 
 Keep every credential server-side without a `VITE_` prefix. Do not commit `.env` or include credentials in screenshots, browser code, requests, or logs. Production AI, sharing, and MCP require your own Redis settings. `AI_ENABLED=false` stops inference without disabling canvas editing.
 

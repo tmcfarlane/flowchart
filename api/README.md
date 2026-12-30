@@ -2,7 +2,7 @@
 
 | Function | Route | Purpose |
 | --- | --- | --- |
-| `chat.ts` | `POST /api/chat` | In-app AI generation through Azure OpenAI. |
+| `chat.ts` | `POST /api/chat` | In-app AI generation through an operator-selected model. |
 | `mcp.ts` | `POST /api/mcp` | Remote MCP server (Streamable HTTP, stateless) for AI agents. |
 | `flows/index.ts` | `POST /api/flows` | Create a shared chart. |
 | `flows/[id].ts` | `GET/PUT/PATCH /api/flows/:id` | Read, replace, or patch a shared chart. |
@@ -28,7 +28,7 @@ In local development (`npm run dev`), Vite mounts these same handlers and falls 
 
 ## `/api/chat`
 
-`POST /api/chat` generates or refines a diagram through an operator-owned Azure deployment. Vercel and the Vite development server run the same handler in `src/shared/server/chat.ts`. The canvas works without AI configuration. An unconfigured AI request returns `503` with a message that canvas editing remains available.
+`POST /api/chat` generates or refines a diagram through the configured server-side chat provider. Vercel and the Vite development server run the same handler in `src/shared/server/chat.ts`. The canvas works without AI configuration. An unconfigured AI request returns `503` with a message that canvas editing remains available.
 
 ### Routing configuration
 
@@ -39,7 +39,7 @@ All AI settings are server-side environment variables. `.env.example` contains p
 | `AI_ROUTING_MODE` | `disabled` by default. Set `direct` or `gateway` explicitly. |
 | `AI_ENABLED=false` or `0` | Stops inference in either routing mode, including a pending structured-output retry. |
 | `AI_REQUIRE_GATEWAY=true` or `1` | Rejects direct routing. Set this for the official website. |
-| `AZURE_RESOURCE_NAME`, `AZURE_DEPLOYMENT_NAME`, `AZURE_API_KEY` | Your Azure resource, deployment alias, and key. Required in either enabled mode. |
+| `AZURE_RESOURCE_NAME`, `AZURE_DEPLOYMENT_NAME`, `AZURE_API_KEY` | Azure resource, deployment alias, and key. Required for the default Azure provider. |
 | `AZURE_API_VERSION` | Defaults to `2024-10-21`. |
 | `AZURE_MAX_COMPLETION_TOKENS` | Server-controlled completion limit, including reasoning tokens. Defaults to 4000, range 256 to 16000. |
 | `AZURE_REASONING_EFFORT` | Optional `minimal`, `low`, `medium`, or `high`, only when supported by your deployment. Omitted by default. |
@@ -47,7 +47,28 @@ All AI settings are server-side environment variables. `.env.example` contains p
 | `AI_INPUT_PRICE_PER_MILLION`, `AI_OUTPUT_PRICE_PER_MILLION` | Required positive USD prices per million tokens in either enabled mode. Used for cost estimates and Cloudflare custom pricing. |
 | `AI_ADMISSION_COST_MULTIPLIER` | Conservative reservation multiplier, at least 1, default 2. Separate from reported cost estimates. |
 
-Direct mode sends requests to `https://<resource>.openai.azure.com/openai/deployments/<deployment>/chat/completions`. It requires no Cloudflare account and retains all application limits. Gateway mode sends requests to `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/azure-openai/<resource>/<deployment>/chat/completions`. Both use the configured API version. Gateway authentication, throttling, budget rejection, and outages never trigger a direct-provider fallback.
+With Azure, direct mode sends requests to `https://<resource>.openai.azure.com/openai/deployments/<deployment>/chat/completions`. It requires no Cloudflare account and retains all application limits. Gateway mode sends requests to `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/azure-openai/<resource>/<deployment>/chat/completions`. Both use the configured API version. Gateway authentication, throttling, budget rejection, and outages never trigger a direct-provider fallback.
+
+### Self-hosted Chat Completions
+
+Set `AI_ROUTING_MODE=direct` and `AI_PROVIDER=openai-compatible` on the server.
+Leave `AI_PROVIDER` unset to keep Azure. The compatible route requires the same
+two positive token prices, budget, admission store and concurrency controls.
+Set prices for the actual model before enabling chat. The route cannot satisfy
+`AI_REQUIRE_GATEWAY=true` and never falls back to an Azure key.
+
+| Server variable | Local example | Hosted example (Deftrouter) |
+| --- | --- | --- |
+| `AI_BASE_URL` | `http://127.0.0.1:11434/v1` | `https://api.deftrouter.com/v1` |
+| `AI_MODEL` | Your installed chat model | `gpt-6.3-astra` |
+| `AI_API_KEY` | Optional on loopback | Inject the endpoint's own key as a server secret |
+
+Choose a trusted server that accepts `max_tokens` and structured output. It receives
+the diagram, messages and any attached images. Use a vision model for images.
+The handler appends `/chat/completions` to the base and refuses redirects.
+`AI_MAX_OUTPUT_TOKENS` defaults to 4000 (256–16000). A second attempt with
+JSON object output after an unsupported schema must pass a fresh budget check.
+Run `npm test -- --run src/test/server/chat.test.ts` for mocked routing and budget checks.
 
 ### GPT-6 Luna compatibility
 

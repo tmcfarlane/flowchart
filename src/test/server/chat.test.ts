@@ -41,6 +41,51 @@ function context(env = ENV, fetcher = vi.fn(async () => upstream())) {
   return { env, dependencies: { fetch: fetcher, report, skill: 'Return a diagram as JSON.', admission: env.NODE_ENV === 'production' ? undefined : new MemoryAiAdmission(readAiConfig(ENV)) } }
 }
 
+const COMPATIBLE = {
+  ...ENV, AI_PROVIDER: 'openai-compatible', AI_BASE_URL: 'https://api.deftrouter.com/v1/',
+  AI_MODEL: 'gpt-6.3-astra', AI_API_KEY: 'fixture',
+}
+
+describe('operator-selected Chat Completions route', () => {
+  it('uses only the selected credentials and preserves budget reporting', async () => {
+    const ctx = context(COMPATIBLE)
+    const response = await post(await server(ctx))
+    expect(response.status).toBe(200)
+    const [endpoint, init] = ctx.dependencies.fetch.mock.calls[0] as unknown as [string, RequestInit]
+    expect(endpoint).toBe('https://api.deftrouter.com/v1/chat/completions')
+    expect(init.redirect).toBe('error')
+    const headers = new Headers(init.headers)
+    expect(headers.get('authorization')).toBe('Bearer fixture')
+    expect(headers.has('api-key')).toBe(false)
+    const body = JSON.parse(String(init.body))
+    expect(body).toMatchObject({ model: 'gpt-6.3-astra', max_tokens: 4000, response_format: { type: 'json_schema' } })
+    expect(body.max_completion_tokens).toBeUndefined()
+    expect(ctx.dependencies.report.mock.calls[0][0]).toMatchObject({ routing: 'openai-compatible', estimatedCostUsd: 0.0000625 })
+    expect(JSON.stringify(ctx.dependencies.report.mock.calls)).not.toContain('fixture')
+  })
+
+  it('accepts a keyless local server and a model with a namespace', async () => {
+    const env = { ...COMPATIBLE, AI_BASE_URL: 'http://127.0.0.1:11434/api/v1', AI_MODEL: 'lab/model:q4', AI_API_KEY: '' }
+    const ctx = context(env)
+    expect((await post(await server(ctx))).status).toBe(200)
+    const [endpoint, init] = ctx.dependencies.fetch.mock.calls[0] as unknown as [string, RequestInit]
+    expect(endpoint).toBe('http://127.0.0.1:11434/api/v1/chat/completions')
+    expect(new Headers(init.headers).has('authorization')).toBe(false)
+    expect(JSON.parse(String(init.body)).model).toBe(env.AI_MODEL)
+  })
+
+  it('fails closed on incomplete routes, missing prices or incompatible gateway policy', () => {
+    for (const override of [
+      { AI_MODEL: '' }, { AI_API_KEY: '' }, { AI_BASE_URL: 'https://example.org?key=value' },
+      { AI_BASE_URL: 'http://example.org' }, { AI_INPUT_PRICE_PER_MILLION: '' },
+      { AI_ROUTING_MODE: 'gateway' }, { AI_REQUIRE_GATEWAY: 'true' }, { AI_PROVIDER: 'unknown' },
+    ]) {
+      expect(() => readAiConfig({ ...COMPATIBLE, ...override })).toThrow()
+    }
+    expect(readAiConfig({ ...COMPATIBLE, AI_ROUTING_MODE: undefined }).route.kind).toBe('disabled')
+  })
+})
+
 describe('chat routing and configuration', () => {
   it('keeps a fresh clone canvas independent of AI credentials', async () => {
     const ctx = context({} as typeof ENV)
@@ -188,13 +233,13 @@ describe('chat admission and validation', () => {
     expect(ctx.dependencies.fetch).not.toHaveBeenCalled()
   })
 
-  it('charges a structured-output retry independently and stops at exhausted budget', async () => {
-    const config = readAiConfig(ENV)
-    const probe = context()
+  it.each([ENV, COMPATIBLE])('charges a structured-output retry independently and stops at exhausted budget', async env => {
+    const config = readAiConfig(env)
+    const probe = context(env)
     expect((await post(await server(probe))).status).toBe(200)
     const singleAttemptMicros = Math.round(probe.dependencies.report.mock.calls[0][0].reservedCostUsd * 1000000)
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ error: { param: 'response_format', code: 'unsupported_value' } }), { status: 400 }))
-    const ctx = context(ENV, fetcher)
+    const ctx = context(env, fetcher)
     const gate = new MemoryAiAdmission({ ...config, dailyBudgetMicros: singleAttemptMicros })
     const response = await post(await server({ ...ctx, dependencies: { ...ctx.dependencies, admission: gate } }))
     expect(response.status).toBe(429)
