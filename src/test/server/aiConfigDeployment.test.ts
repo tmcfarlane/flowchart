@@ -8,7 +8,7 @@ describe('Azure deployment-name compatibility', () => {
   it.each(['direct', 'gateway'])('accepts dotted deployment names for %s without changing authentication or routing', mode => {
     const config = readAiConfig({ ...env, AI_ROUTING_MODE: mode, CLOUDFLARE_ACCOUNT_ID: 'account', CLOUDFLARE_AI_GATEWAY_ID: 'gateway', CLOUDFLARE_AI_GATEWAY_TOKEN: 'gateway-key' })
     expect(config.route.kind).toBe(mode)
-    if (config.route.kind === 'disabled') throw new Error('Expected configured route')
+    if (!('azure' in config.route)) throw new Error('Expected configured route')
     expect(providerEndpoint(config.route)).toContain(mode === 'direct' ? '/deployments/model-6.1/chat/completions' : '/operator-resource/model-6.1/chat/completions')
     expect(config.route.azure.apiKey).toBe('test-key')
     if (config.route.kind === 'gateway') expect(config.route.token).toBe('gateway-key')

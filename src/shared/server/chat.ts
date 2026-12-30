@@ -245,7 +245,10 @@ export async function handleChat(req: ApiRequest, res: ServerResponse, context: 
     const overlapKey = (pair: NonNullable<DrawProposal['overlaps']>[number]) => JSON.stringify([[pair.firstId, pair.secondId].sort(), pair.reason])
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!aiEnabled(context.env)) throw new ChatFailure(503, 'disabled', 'AI is currently disabled. You can still edit the canvas.')
-      const body = JSON.stringify({ messages, max_completion_tokens: config.maxOutputTokens, ...(config.reasoningEffort ? { reasoning_effort: config.reasoningEffort } : {}), response_format: responseFormat })
+      const generation = route.kind === 'openai-compatible'
+        ? { model: route.model, max_tokens: config.maxOutputTokens }
+        : { max_completion_tokens: config.maxOutputTokens, ...(config.reasoningEffort ? { reasoning_effort: config.reasoningEffort } : {}) }
+      const body = JSON.stringify({ messages, ...generation, response_format: responseFormat })
       // Image bytes are base64, not text tokens: bound them separately.
       const inputBytes = Buffer.byteLength(body) - imageBytes
       if (inputBytes > config.maxInputBytes) throw new ChatFailure(413, 'context_size', 'This diagram or conversation is too large for AI. Try a smaller diagram.')
@@ -257,7 +260,12 @@ export async function handleChat(req: ApiRequest, res: ServerResponse, context: 
       let finished = false
       try {
         if (!aiEnabled(context.env)) throw new ChatFailure(503, 'disabled', 'AI is currently disabled. You can still edit the canvas.')
-        const headers: Record<string, string> = { 'Content-Type': 'application/json', 'api-key': route.azure.apiKey }
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+        if (route.kind === 'openai-compatible') {
+          if (route.apiKey) headers.Authorization = 'Bearer ' + route.apiKey
+        } else {
+          headers['api-key'] = route.azure.apiKey
+        }
         if (route.kind === 'gateway') {
           Object.assign(headers, {
             'cf-aig-authorization': `Bearer ${route.token}`,
@@ -270,7 +278,7 @@ export async function handleChat(req: ApiRequest, res: ServerResponse, context: 
           })
         }
         event.attempts++
-        const response = await bounded(doFetch(endpoint, { method: 'POST', headers, body, signal: controller.signal }))
+        const response = await bounded(doFetch(endpoint, { method: 'POST', headers, body, signal: controller.signal, ...(route.kind === 'openai-compatible' ? { redirect: 'error' as const } : {}) }))
         const data = await bounded(readBoundedResponse(response, config.maxResponseBytes))
         finished = true
         if (!response.ok) {
